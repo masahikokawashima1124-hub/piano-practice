@@ -204,11 +204,19 @@
     autoResize:true, backend:"svg", drawTitle:true, drawComposer:false, drawCredits:false, drawPartNames:false, drawPartAbbreviations:false,
     followCursor:false, cursorsOptions:[{type:0, color:"#C0392B", alpha:0.55, follow:false}]
   });
+  // 楽譜上の位置（4分音符いくつ目か）→ 拍。12/8 の場面は 1拍＝付点4分（1.5）。xmap が無い曲はそのまま
+  function xmlToBeat(x){
+    const xm = (S.song && S.song.xmap) || null;
+    if (!xm || !xm.length) return x;
+    let k = 0;
+    for (let i = 0; i < xm.length; i++){ if (xm[i][0] <= x + 1e-6) k = i; else break; }
+    return xm[k][1] + (x - xm[k][0]) / xm[k][2];
+  }
   function buildCursorMap(){
     const c = osmd.cursor; c.reset(); S.cursorBeats = [];
     let guard = 0;
     while (!c.iterator.EndReached && guard++ < 500000){
-      S.cursorBeats.push(c.iterator.currentTimeStamp.RealValue * 4);
+      S.cursorBeats.push(xmlToBeat(c.iterator.currentTimeStamp.RealValue * 4));
       c.next();
     }
     c.reset(); S.cursorIdx = 0; c.show();
