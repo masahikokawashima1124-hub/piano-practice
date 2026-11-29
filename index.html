@@ -56,6 +56,9 @@
     <button id="play" title="再生／一時停止">▶</button>
     <span id="pos">1小節</span>
   </div>
+  <div class="grp" id="sectionGrp" style="display:none"><span class="lbl">場面</span>
+    <select id="section" aria-label="場面へ移動"></select>
+  </div>
   <div class="grp"><span class="lbl">テンポ</span>
     <button id="slower">−</button>
     <input id="tempo" type="range" min="30" max="120" step="5" value="70" aria-label="テンポ">
@@ -127,9 +130,21 @@
     audioReady = true;
   }
   const now = () => Tone.getContext().currentTime;
-  const spb = () => 60 / (S.bpm * S.rate);
-  const beatAt = t => S.anchorBeat + (t - S.anchorTime) / spb();
-  const timeAt = b => S.anchorTime + (b - S.anchorBeat) * spb();
+  // テンポの表（曲の途中でテンポが変わる曲のため）: [{b:拍, bpm, sec:その拍までの秒（等倍）}]
+  let TM = [{b:0, bpm:120, sec:0}];
+  function setTempoMap(list, bpm){
+    const src = (Array.isArray(list) && list.length ? list : [[0, bpm]]).map(([b, t]) => ({b, bpm:t})).sort((x, y) => x.b - y.b);
+    if (src[0].b > 0) src.unshift({b:0, bpm:src[0].bpm});
+    let sec = 0; TM = src.map((t, i) => { if (i) sec += (t.b - src[i-1].b) * 60 / src[i-1].bpm; return {...t, sec}; });
+  }
+  function segByBeat(b){ let lo = 0, hi = TM.length - 1; while (lo < hi){ const m = (lo + hi + 1) >> 1; if (TM[m].b <= b) lo = m; else hi = m - 1; } return TM[lo]; }
+  function segBySec(x){ let lo = 0, hi = TM.length - 1; while (lo < hi){ const m = (lo + hi + 1) >> 1; if (TM[m].sec <= x) lo = m; else hi = m - 1; } return TM[lo]; }
+  const secOf = b => { const g = segByBeat(b); return g.sec + (b - g.b) * 60 / g.bpm; };
+  const beatOfSec = x => { const g = segBySec(x); return g.b + (x - g.sec) * g.bpm / 60; };
+  const bpmAt = b => segByBeat(b).bpm;
+  const beatAt = t => beatOfSec(secOf(S.anchorBeat) + (t - S.anchorTime) * S.rate);
+  const timeAt = b => S.anchorTime + (secOf(b) - secOf(S.anchorBeat)) / S.rate;
+  const durSec = (s, d) => (secOf(s + d) - secOf(s)) / S.rate;
   const loopStart = () => (S.loopA - 1) * S.bpb;
   const loopEnd = () => S.loopB * S.bpb;
   const songEnd = () => S.measures * S.bpb;
@@ -163,7 +178,7 @@
       const [s, d, p, v, h] = S.notes[S.next++];
       if (!S.sound[h]) continue;
       const when = Math.max(timeAt(s), t);
-      sampler.triggerAttackRelease(Tone.Frequency(p, "midi").toNote(), Math.max(0.08, d * spb()), when, Math.min(1, v/110));
+      sampler.triggerAttackRelease(Tone.Frequency(p, "midi").toNote(), Math.max(0.08, durSec(s, d)), when, Math.min(1, v/110));
     }
     while (S.metro && S.nextClick < Math.min(horizon, end)){
       const k = S.nextClick++;
@@ -192,7 +207,7 @@
   function buildCursorMap(){
     const c = osmd.cursor; c.reset(); S.cursorBeats = [];
     let guard = 0;
-    while (!c.iterator.EndReached && guard++ < 20000){
+    while (!c.iterator.EndReached && guard++ < 500000){
       S.cursorBeats.push(c.iterator.currentTimeStamp.RealValue * 4);
       c.next();
     }
@@ -281,6 +296,11 @@
     ctx.fillStyle = "#C0392B"; ctx.fillRect(0, top - 2, W, 2);
     const m = Math.floor(S.pos / S.bpb) + 1;
     $("pos").textContent = `${Math.min(m, S.measures)} / ${S.measures} 小節`;
+    const ss = $("section");
+    if (ss.options.length && document.activeElement !== ss){
+      let v = ss.options[0].value; for (const o of ss.options) if (+o.value <= m) v = o.value;
+      if (ss.value !== v) ss.value = v;
+    }
   }
 
   // ---------- 曲の読み込み ----------
@@ -344,6 +364,11 @@
     const id = key;
     $("del").style.display = key.startsWith("file:") ? "" : "none";
     S.song = {...song, id}; S.notes = song.notes; S.bpm = song.bpm; S.bpb = song.beatsPerBar; S.measures = song.measures;
+    setTempoMap(song.tempos, song.bpm);
+    const secs = Array.isArray(song.sections) ? song.sections : [];
+    const ss = $("section"); ss.innerHTML = "";
+    secs.forEach(([m, name]) => { const o = document.createElement("option"); o.value = m; o.textContent = `${m}小節〜 ${name}`; ss.appendChild(o); });
+    $("sectionGrp").style.display = secs.length ? "" : "none";
     const saved = store.get("loop:" + id, null);
     S.loopA = saved ? saved[0] : 1; S.loopB = saved ? saved[1] : Math.min(4, S.measures);
     $("loopA").max = $("loopB").max = S.measures;
@@ -365,7 +390,7 @@
     r = Math.max(0.3, Math.min(1.2, Math.round(r * 20) / 20));
     if (S.playing){ const b = beatAt(now()); S.rate = r; S.anchorTime = now(); S.anchorBeat = b; } else S.rate = r;
     $("tempo").value = Math.round(r * 100); $("tempoVal").textContent = `${Math.round(r * 100)}%`;
-    $("tempoVal").title = `♩=${Math.round(S.bpm * r)}`;
+    $("tempoVal").title = `♩=${Math.round(bpmAt(S.pos) * r)}`;
     store.set("rate", r);
   }
   $("tempo").oninput = e => setRate(e.target.value / 100);
@@ -380,7 +405,13 @@
   $("loopB").onchange = () => setLoop($("loopA").value, $("loopB").value);
   $("loop").onclick = () => { S.loop = !S.loop; $("loop").classList.toggle("on", S.loop); if (S.loop && !S.playing) seek(loopStart()); };
   $("here").onclick = () => { const m = Math.floor(S.pos / S.bpb) + 1; setLoop(m, m + 3); S.loop = true; $("loop").classList.add("on"); const was = S.playing; seek(loopStart()); if (was) S.anchorTime = now(); };
-  $("rh").onclick = () => { S.sound.R = !S.sound.R; $("rh").classList.toggle("on", S.sound.R); };
+  $("section").onchange = e => {
+    const m = +e.target.value, was = S.playing;
+    if (S.loop){ S.loop = false; $("loop").classList.remove("on"); }
+    seek((m - 1) * S.bpb); if (was) S.anchorTime = now();
+    e.target.blur();
+  };
+  $("rh").onclick =() => { S.sound.R = !S.sound.R; $("rh").classList.toggle("on", S.sound.R); };
   $("lh").onclick = () => { S.sound.L = !S.sound.L; $("lh").classList.toggle("on", S.sound.L); };
   $("metro").onclick = () => { S.metro = !S.metro; $("metro").classList.toggle("on", S.metro); S.nextClick = Math.ceil(S.pos); };
   const VIEWS = ["楽譜＋鍵盤", "楽譜だけ", "鍵盤だけ"];
