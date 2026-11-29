@@ -1,0 +1,427 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="ピアノ練習">
+<title>ピアノ練習</title>
+<style>
+  :root{
+    --paper:#FBF8F2; --ink:#1F2430; --sub:#5B6270; --line:#E4DED3; --bar:#FFFFFF;
+    --rh:#2F8F83; --lh:#D9822B; --hot:#C0392B; --chip:#F1ECE3;
+  }
+  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+  html,body{margin:0;height:100%;background:var(--paper);color:var(--ink);
+    font-family:-apple-system,"Hiragino Sans","Yu Gothic UI","Noto Sans JP",sans-serif;overscroll-behavior:none}
+  body{display:flex;flex-direction:column;height:100dvh;user-select:none;-webkit-user-select:none}
+  header{background:var(--bar);border-bottom:1px solid var(--line);padding:8px 12px;display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center}
+  .grp{display:flex;align-items:center;gap:6px}
+  .lbl{font-size:12px;color:var(--sub);margin-right:2px}
+  button,select,input{font:inherit;color:inherit}
+  button{border:1px solid var(--line);background:var(--chip);border-radius:12px;min-height:44px;min-width:44px;padding:0 12px;font-size:16px;cursor:pointer}
+  button:active{transform:scale(.97)}
+  button.on{background:var(--ink);color:#fff;border-color:var(--ink)}
+  button.rh.on{background:var(--rh);border-color:var(--rh)}
+  button.lh.on{background:var(--lh);border-color:var(--lh)}
+  #play{min-width:72px;font-size:22px;background:var(--ink);color:#fff;border-color:var(--ink)}
+  select{min-height:44px;border:1px solid var(--line);border-radius:12px;background:#fff;padding:0 10px;font-size:15px;max-width:260px}
+  input[type=number]{width:58px;min-height:44px;border:1px solid var(--line);border-radius:12px;text-align:center;font-size:16px;background:#fff}
+  input[type=range]{width:120px;accent-color:var(--ink)}
+  #tempoVal{min-width:54px;text-align:right;font-variant-numeric:tabular-nums}
+  #pos{font-variant-numeric:tabular-nums;font-size:15px;min-width:92px;color:var(--sub)}
+  main{flex:1;display:flex;flex-direction:column;min-height:0}
+  #scoreWrap{flex:1 1 55%;overflow-y:auto;overflow-x:hidden;-webkit-overflow-scrolling:touch;background:#fff;border-bottom:1px solid var(--line);position:relative;min-height:0}
+  #score{padding:4px 0 160px}
+  #rollWrap{flex:0 0 auto;height:38%;min-height:200px;position:relative;background:#22262F}
+  #roll{width:100%;height:100%;display:block;touch-action:none}
+  body.only-score #rollWrap{display:none}
+  body.only-roll #scoreWrap{display:none}
+  body.only-roll #rollWrap{height:auto;flex:1}
+  #msg{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:rgba(251,248,242,.92);font-size:20px;z-index:10;text-align:center;padding:24px}
+  #msg.hide{display:none}
+  .hint{font-size:13px;color:var(--sub)}
+</style>
+</head>
+<body>
+<header>
+  <div class="grp"><select id="song" aria-label="曲"></select>
+    <button id="import" title="曲のファイルを読み込む">＋曲</button>
+    <button id="del" title="この曲を端末から消す" style="display:none">🗑</button>
+    <input id="file" type="file" accept=".json,application/json,text/plain" hidden>
+  </div>
+  <div class="grp">
+    <button id="toStart" title="くり返しの頭へ">⏮</button>
+    <button id="play" title="再生／一時停止">▶</button>
+    <span id="pos">1小節</span>
+  </div>
+  <div class="grp"><span class="lbl">テンポ</span>
+    <button id="slower">−</button>
+    <input id="tempo" type="range" min="30" max="120" step="5" value="70" aria-label="テンポ">
+    <button id="faster">＋</button>
+    <span id="tempoVal">70%</span>
+  </div>
+  <div class="grp"><span class="lbl">くり返し</span>
+    <input id="loopA" type="number" min="1" value="1" aria-label="開始小節">
+    <span>〜</span>
+    <input id="loopB" type="number" min="1" value="4" aria-label="終了小節">
+    <button id="loop" title="くり返しのオン／オフ">🔁</button>
+    <button id="here" title="今の小節から4小節">ここから</button>
+  </div>
+  <div class="grp"><span class="lbl">音を出す</span>
+    <button id="rh" class="rh on">右手</button>
+    <button id="lh" class="lh on">左手</button>
+    <button id="metro" title="メトロノーム">♩</button>
+  </div>
+  <div class="grp"><span class="lbl">表示</span>
+    <button id="view" title="楽譜と鍵盤の表示の切り替え">楽譜＋鍵盤</button>
+    <button id="zoomOut">A−</button><button id="zoomIn">A＋</button>
+  </div>
+</header>
+<main>
+  <div id="scoreWrap"><div id="score"></div></div>
+  <div id="rollWrap"><canvas id="roll"></canvas></div>
+</main>
+<div id="msg">読み込み中…</div>
+
+<script src="vendor/osmd.min.js"></script>
+<script src="vendor/tone.js"></script>
+<script>
+(() => {
+  const $ = id => document.getElementById(id);
+  const NAMES = ["C","C#","D","D#","E","F","F#","G","G#","A","A#","B"];
+  const isBlack = p => [1,3,6,8,10].includes(p % 12);
+  const store = {
+    get(k, d){ try{ const v = localStorage.getItem("pp:"+k); return v===null? d : JSON.parse(v);}catch(e){return d;} },
+    set(k, v){ try{ localStorage.setItem("pp:"+k, JSON.stringify(v)); }catch(e){} }
+  };
+
+  // ---------- 状態 ----------
+  const S = {
+    song:null, notes:[], bpm:120, bpb:4, measures:1,
+    playing:false, pos:0,            // 拍
+    anchorTime:0, anchorBeat:0,      // 再生中の時計
+    rate: store.get("rate", 0.7),
+    loop: false, loopA:1, loopB:4,
+    sound:{R:true, L:true}, metro:false,
+    next:0,                          // 次に鳴らす音の番号
+    nextClick:0,
+    view: store.get("view", 0),      // 0=両方 1=楽譜だけ 2=鍵盤だけ
+    zoom: store.get("zoom", 1.0),
+    cursorBeats:[], cursorIdx:0,
+  };
+
+  // ---------- 音 ----------
+  let sampler = null, click = null, audioReady = false;
+  async function initAudio(){
+    if (audioReady) return;
+    await Tone.start();
+    const urls = {};
+    ["A0","C1","D#1","F#1","A1","C2","D#2","F#2","A2","C3","D#3","F#3","A3","C4","D#4","F#4","A4",
+     "C5","D#5","F#5","A5","C6","D#6","F#6","A6","C7","D#7","F#7","A7","C8"].forEach(n => urls[n] = n.replace("#","s")+".mp3");
+    sampler = new Tone.Sampler({urls, baseUrl:"samples/", release:1}).toDestination();
+    click = new Tone.MembraneSynth({pitchDecay:0.008, octaves:2, envelope:{attack:0.001, decay:0.08, sustain:0}}).toDestination();
+    click.volume.value = -10;
+    await Tone.loaded();
+    audioReady = true;
+  }
+  const now = () => Tone.getContext().currentTime;
+  const spb = () => 60 / (S.bpm * S.rate);
+  const beatAt = t => S.anchorBeat + (t - S.anchorTime) / spb();
+  const timeAt = b => S.anchorTime + (b - S.anchorBeat) * spb();
+  const loopStart = () => (S.loopA - 1) * S.bpb;
+  const loopEnd = () => S.loopB * S.bpb;
+  const songEnd = () => S.measures * S.bpb;
+
+  function firstNoteFrom(b){
+    let lo = 0, hi = S.notes.length;
+    while (lo < hi){ const m = (lo+hi) >> 1; if (S.notes[m][0] < b - 1e-6) lo = m+1; else hi = m; }
+    return lo;
+  }
+  function seek(b){
+    S.pos = Math.max(0, Math.min(b, songEnd()));
+    S.anchorTime = now(); S.anchorBeat = S.pos;
+    S.next = firstNoteFrom(S.pos);
+    S.nextClick = Math.ceil(S.pos - 1e-6);
+    if (sampler) sampler.releaseAll();
+    moveCursor(S.pos, true);
+  }
+
+  function schedule(){
+    if (!S.playing) return;
+    const t = now();
+    let b = beatAt(t);
+    const end = S.loop ? loopEnd() : songEnd();
+    if (b >= end){
+      if (S.loop){ S.anchorTime = timeAt(end); S.anchorBeat = loopStart(); S.next = firstNoteFrom(loopStart()); S.nextClick = Math.ceil(loopStart()); b = beatAt(t); }
+      else { stop(); seek(songEnd()); return; }
+    }
+    S.pos = b;
+    const horizon = beatAt(t + 0.15);
+    while (S.next < S.notes.length && S.notes[S.next][0] < Math.min(horizon, end)){
+      const [s, d, p, v, h] = S.notes[S.next++];
+      if (!S.sound[h]) continue;
+      const when = Math.max(timeAt(s), t);
+      sampler.triggerAttackRelease(Tone.Frequency(p, "midi").toNote(), Math.max(0.08, d * spb()), when, Math.min(1, v/110));
+    }
+    while (S.metro && S.nextClick < Math.min(horizon, end)){
+      const k = S.nextClick++;
+      click.triggerAttackRelease(k % S.bpb === 0 ? "C3" : "G2", 0.05, Math.max(timeAt(k), t), k % S.bpb === 0 ? 1 : 0.6);
+    }
+    if (!S.metro) S.nextClick = Math.ceil(horizon);
+  }
+  setInterval(schedule, 25);
+
+  async function play(){
+    $("msg").classList.remove("hide"); $("msg").textContent = "ピアノの音を準備中…";
+    await initAudio();
+    $("msg").classList.add("hide");
+    if (S.loop && (S.pos < loopStart() || S.pos >= loopEnd())) S.pos = loopStart();
+    if (S.pos >= songEnd() - 0.01) S.pos = 0;
+    seek(S.pos);
+    S.playing = true; $("play").textContent = "⏸";
+  }
+  function stop(){ S.playing = false; $("play").textContent = "▶"; if (sampler) sampler.releaseAll(); }
+
+  // ---------- 楽譜 ----------
+  const osmd = new opensheetmusicdisplay.OpenSheetMusicDisplay("score", {
+    autoResize:true, backend:"svg", drawTitle:true, drawComposer:false, drawCredits:false, drawPartNames:false, drawPartAbbreviations:false,
+    followCursor:false, cursorsOptions:[{type:0, color:"#C0392B", alpha:0.55, follow:false}]
+  });
+  function buildCursorMap(){
+    const c = osmd.cursor; c.reset(); S.cursorBeats = [];
+    let guard = 0;
+    while (!c.iterator.EndReached && guard++ < 20000){
+      S.cursorBeats.push(c.iterator.currentTimeStamp.RealValue * 4);
+      c.next();
+    }
+    c.reset(); S.cursorIdx = 0; c.show();
+  }
+  function moveCursor(b, force){
+    if (!S.cursorBeats.length) return;
+    let k = 0, lo = 0, hi = S.cursorBeats.length - 1;
+    while (lo <= hi){ const m = (lo+hi) >> 1; if (S.cursorBeats[m] <= b + 1e-6){ k = m; lo = m+1; } else hi = m-1; }
+    if (k === S.cursorIdx && !force) return;
+    const c = osmd.cursor;
+    if (k < S.cursorIdx){ c.reset(); S.cursorIdx = 0; }
+    while (S.cursorIdx < k){ c.next(); S.cursorIdx++; }
+    keepCursorVisible();
+  }
+  function keepCursorVisible(){
+    const el = osmd.cursor && osmd.cursor.cursorElement; if (!el) return;
+    const wrap = $("scoreWrap");
+    const r = el.getBoundingClientRect(), w = wrap.getBoundingClientRect();
+    if (r.top < w.top + 10 || r.bottom > w.bottom - 10){
+      wrap.scrollTo({top: wrap.scrollTop + (r.top - w.top) - w.height * 0.18, behavior: S.playing ? "smooth" : "auto"});
+    }
+  }
+
+  // ---------- 鍵盤と落ちてくる音 ----------
+  const cv = $("roll"), ctx = cv.getContext("2d");
+  let keyLo = 21, keyHi = 108, keyX = {};
+  function layoutKeys(){
+    const ps = S.notes.map(n => n[2]);
+    let lo = Math.min(...ps) - 2, hi = Math.max(...ps) + 2;
+    if (hi - lo < 48){ const c = (lo+hi)/2; lo = Math.round(c-24); hi = Math.round(c+24); }
+    while (isBlack(lo)) lo--; while (isBlack(hi)) hi++;
+    keyLo = Math.max(21, lo); keyHi = Math.min(108, hi);
+  }
+  function resize(){
+    const r = cv.getBoundingClientRect(), dpr = window.devicePixelRatio || 1;
+    cv.width = Math.round(r.width * dpr); cv.height = Math.round(r.height * dpr);
+    ctx.setTransform(dpr,0,0,dpr,0,0);
+    const whites = []; for (let p = keyLo; p <= keyHi; p++) if (!isBlack(p)) whites.push(p);
+    const ww = r.width / whites.length; keyX = {};
+    whites.forEach((p,i) => keyX[p] = {x:i*ww, w:ww, black:false});
+    for (let p = keyLo; p <= keyHi; p++) if (isBlack(p)){ const l = keyX[p-1]; if (l) keyX[p] = {x:l.x + ww*0.68, w:ww*0.64, black:true}; }
+  }
+  function roundRect(x,y,w,h,r){ ctx.beginPath(); ctx.roundRect ? ctx.roundRect(x,y,w,h,r) : ctx.rect(x,y,w,h); ctx.fill(); }
+  function draw(){
+    requestAnimationFrame(draw);
+    if (S.playing) { S.pos = Math.max(0, beatAt(now())); moveCursor(S.pos); }
+    const W = cv.clientWidth, H = cv.clientHeight; if (!W || !H) return;
+    const kbH = Math.min(110, H * 0.32), top = H - kbH, ppb = Math.max(40, top / 5);
+    ctx.fillStyle = "#22262F"; ctx.fillRect(0,0,W,H);
+    // 小節線
+    ctx.strokeStyle = "rgba(255,255,255,.10)"; ctx.lineWidth = 1;
+    for (let b = Math.ceil(S.pos / S.bpb) * S.bpb; (b - S.pos) * ppb < top; b += S.bpb){
+      const y = top - (b - S.pos) * ppb; ctx.beginPath(); ctx.moveTo(0,y); ctx.lineTo(W,y); ctx.stroke();
+      ctx.fillStyle = "rgba(255,255,255,.35)"; ctx.font = "12px sans-serif"; ctx.fillText(String(b / S.bpb + 1), 6, y - 4);
+    }
+    if (S.loop){
+      const ya = top - (loopEnd() - S.pos) * ppb;
+      ctx.fillStyle = "rgba(255,255,255,.06)"; ctx.fillRect(0, Math.max(0, ya), W, Math.max(0, top - Math.max(0, ya)));
+    }
+    // 落ちてくる音
+    const active = {};
+    const i0 = firstNoteFrom(S.pos - 8);
+    for (let i = i0; i < S.notes.length; i++){
+      const [s, d, p, v, h] = S.notes[i];
+      if ((s - S.pos) * ppb > top) break;
+      if (s + d < S.pos) continue;
+      const k = keyX[p]; if (!k) continue;
+      const y1 = top - (s - S.pos) * ppb, y0 = top - (s + d - S.pos) * ppb;
+      ctx.globalAlpha = S.sound[h] ? 1 : 0.45;
+      ctx.fillStyle = h === "R" ? "#3FB3A5" : "#F09A45";
+      roundRect(k.x + 1, Math.max(y0, -10), k.w - 2, Math.min(y1, top) - Math.max(y0, -10), 4);
+      ctx.globalAlpha = 1;
+      if (s <= S.pos + 0.02 && S.pos < s + d) active[p] = h;
+    }
+    // 鍵盤
+    for (let p = keyLo; p <= keyHi; p++){ const k = keyX[p]; if (!k || k.black) continue;
+      ctx.fillStyle = active[p] ? (active[p] === "R" ? "#7FD6CB" : "#F7C28E") : "#FAFAF7";
+      ctx.fillRect(k.x, top, k.w - 1, kbH);
+      if (p % 12 === 0){ ctx.fillStyle = "#8A8F99"; ctx.font = "11px sans-serif"; ctx.fillText("C" + (p/12 - 1), k.x + 3, H - 6); }
+    }
+    for (let p = keyLo; p <= keyHi; p++){ const k = keyX[p]; if (!k || !k.black) continue;
+      ctx.fillStyle = active[p] ? (active[p] === "R" ? "#2F8F83" : "#D9822B") : "#1B1D22";
+      ctx.fillRect(k.x, top, k.w, kbH * 0.62);
+    }
+    ctx.fillStyle = "#C0392B"; ctx.fillRect(0, top - 2, W, 2);
+    const m = Math.floor(S.pos / S.bpb) + 1;
+    $("pos").textContent = `${Math.min(m, S.measures)} / ${S.measures} 小節`;
+  }
+
+  // ---------- 曲の読み込み ----------
+  // 読み込んだ曲は端末の中（IndexedDB）に保存する。ネットには送らない
+  const DB = {
+    open(){ return new Promise((ok, ng) => { const r = indexedDB.open("piano-practice", 1);
+      r.onupgradeneeded = () => r.result.createObjectStore("songs", {keyPath:"key"});
+      r.onsuccess = () => ok(r.result); r.onerror = () => ng(r.error); }); },
+    async run(mode, fn){ const db = await this.open(); return new Promise((ok, ng) => {
+      const tx = db.transaction("songs", mode), req = fn(tx.objectStore("songs"));
+      tx.oncomplete = () => ok(req && req.result); tx.onerror = () => ng(tx.error); }); },
+    all(){ return this.run("readonly", s => s.getAll()); },
+    get(k){ return this.run("readonly", s => s.get(k)); },
+    put(v){ return this.run("readwrite", s => s.put(v)); },
+    del(k){ return this.run("readwrite", s => s.delete(k)); },
+  };
+  let catalog = [];   // {key, title}
+  async function refreshList(selectKey){
+    catalog = [];
+    try{ const list = await fetch("songs/index.json").then(r => { if (!r.ok) throw 0; return r.json(); });
+      list.forEach(s => catalog.push({key:"local:" + s.id, title:`${s.id}  ${s.title}`})); }catch(e){}
+    try{ (await DB.all()).sort((a,b) => a.title.localeCompare(b.title, "ja", {numeric:true}))
+      .forEach(s => catalog.push({key:s.key, title:s.title})); }catch(e){}
+    const sel = $("song"); sel.innerHTML = "";
+    catalog.forEach(s => { const o = document.createElement("option"); o.value = s.key; o.textContent = s.title; sel.appendChild(o); });
+    const k = catalog.find(s => s.key === selectKey) ? selectKey : (catalog[0] || {}).key;
+    if (k) sel.value = k;
+    $("del").style.display = k && k.startsWith("file:") ? "" : "none";
+    return k;
+  }
+  function showEmpty(text){
+    stop(); $("msg").classList.remove("hide");
+    $("msg").innerHTML = `<div>${text || "まだ曲がありません。"}<br><br>
+      LINE で届いた曲のファイル（<b>.json</b>）を、<br>いったん「ファイル」に保存してから読み込んでください。<br><br>
+      <button id="msgImport" style="font-size:20px;padding:0 28px;min-height:56px">曲のファイルを読み込む</button></div>`;
+    $("msgImport").onclick = () => $("file").click();
+  }
+  async function importFile(file){
+    try{
+      const pkg = JSON.parse(await file.text());
+      if (pkg.format !== "piano-practice-song" || !pkg.musicxml || !Array.isArray(pkg.notes)) throw new Error("このアプリの曲のファイルではありません");
+      const key = "file:" + (pkg.id || pkg.title);
+      await DB.put({key, title: pkg.title, song: pkg});
+      const k = await refreshList(key);
+      await loadSong(k);
+    }catch(err){ showEmpty("読み込めませんでした：" + err.message); }
+  }
+  async function loadSong(key){
+    stop();
+    $("msg").classList.remove("hide"); $("msg").textContent = "楽譜を読み込み中…";
+    let song, xml;
+    if (key.startsWith("local:")){
+      const id = key.slice(6);
+      [song, xml] = await Promise.all([
+        fetch(`songs/${id}.json`).then(r => r.json()),
+        fetch(`songs/${id}.musicxml`).then(r => r.text())
+      ]);
+    } else {
+      const rec = await DB.get(key); song = rec.song; xml = song.musicxml;
+    }
+    const id = key;
+    $("del").style.display = key.startsWith("file:") ? "" : "none";
+    S.song = {...song, id}; S.notes = song.notes; S.bpm = song.bpm; S.bpb = song.beatsPerBar; S.measures = song.measures;
+    const saved = store.get("loop:" + id, null);
+    S.loopA = saved ? saved[0] : 1; S.loopB = saved ? saved[1] : Math.min(4, S.measures);
+    $("loopA").max = $("loopB").max = S.measures;
+    $("loopA").value = S.loopA; $("loopB").value = S.loopB;
+    await osmd.load(xml);
+    osmd.EngravingRules.SheetTitleHeight = 2.4;   // 長い題名でも幅に収める
+    osmd.zoom = S.zoom; osmd.render();
+    buildCursorMap();
+    layoutKeys(); resize();
+    seek(0);
+    store.set("song", id);
+    $("msg").classList.add("hide");
+  }
+
+  // ---------- 操作 ----------
+  $("play").onclick = () => S.playing ? stop() : play();
+  $("toStart").onclick = () => { const was = S.playing; seek(S.loop ? loopStart() : 0); if (was) S.anchorTime = now(); };
+  function setRate(r){
+    r = Math.max(0.3, Math.min(1.2, Math.round(r * 20) / 20));
+    if (S.playing){ const b = beatAt(now()); S.rate = r; S.anchorTime = now(); S.anchorBeat = b; } else S.rate = r;
+    $("tempo").value = Math.round(r * 100); $("tempoVal").textContent = `${Math.round(r * 100)}%`;
+    $("tempoVal").title = `♩=${Math.round(S.bpm * r)}`;
+    store.set("rate", r);
+  }
+  $("tempo").oninput = e => setRate(e.target.value / 100);
+  $("slower").onclick = () => setRate(S.rate - 0.05);
+  $("faster").onclick = () => setRate(S.rate + 0.05);
+  function setLoop(a, b){
+    a = Math.max(1, Math.min(S.measures, a|0 || 1)); b = Math.max(a, Math.min(S.measures, b|0 || a));
+    S.loopA = a; S.loopB = b; $("loopA").value = a; $("loopB").value = b;
+    store.set("loop:" + S.song.id, [a, b]);
+  }
+  $("loopA").onchange = () => setLoop($("loopA").value, $("loopB").value);
+  $("loopB").onchange = () => setLoop($("loopA").value, $("loopB").value);
+  $("loop").onclick = () => { S.loop = !S.loop; $("loop").classList.toggle("on", S.loop); if (S.loop && !S.playing) seek(loopStart()); };
+  $("here").onclick = () => { const m = Math.floor(S.pos / S.bpb) + 1; setLoop(m, m + 3); S.loop = true; $("loop").classList.add("on"); const was = S.playing; seek(loopStart()); if (was) S.anchorTime = now(); };
+  $("rh").onclick = () => { S.sound.R = !S.sound.R; $("rh").classList.toggle("on", S.sound.R); };
+  $("lh").onclick = () => { S.sound.L = !S.sound.L; $("lh").classList.toggle("on", S.sound.L); };
+  $("metro").onclick = () => { S.metro = !S.metro; $("metro").classList.toggle("on", S.metro); S.nextClick = Math.ceil(S.pos); };
+  const VIEWS = ["楽譜＋鍵盤", "楽譜だけ", "鍵盤だけ"];
+  function applyView(){
+    document.body.classList.toggle("only-score", S.view === 1);
+    document.body.classList.toggle("only-roll", S.view === 2);
+    $("view").textContent = VIEWS[S.view]; store.set("view", S.view);
+    setTimeout(() => { resize(); keepCursorVisible(); }, 50);
+  }
+  $("view").onclick = () => { S.view = (S.view + 1) % 3; applyView(); };
+  function setZoom(z){ S.zoom = Math.max(0.5, Math.min(2, z)); store.set("zoom", S.zoom); osmd.zoom = S.zoom; osmd.render(); buildCursorMap(); moveCursor(S.pos, true); }
+  $("zoomIn").onclick = () => setZoom(S.zoom + 0.1);
+  $("zoomOut").onclick = () => setZoom(S.zoom - 0.1);
+  // 鍵盤の画面を上下に動かして、位置を動かす
+  let drag = null;
+  cv.addEventListener("pointerdown", e => { drag = {y:e.clientY, pos:S.pos, was:S.playing}; if (S.playing) stop(); cv.setPointerCapture(e.pointerId); });
+  cv.addEventListener("pointermove", e => { if (!drag) return; const H = cv.clientHeight, ppb = Math.max(40, (H - Math.min(110, H*0.32)) / 5); seek(drag.pos + (e.clientY - drag.y) / ppb); });
+  cv.addEventListener("pointerup", () => { if (drag && drag.was) play(); drag = null; });
+  document.addEventListener("keydown", e => { if (e.code === "Space" && e.target.tagName !== "INPUT"){ e.preventDefault(); $("play").click(); } });
+  window.addEventListener("resize", () => { resize(); });
+
+  // ---------- はじめ ----------
+  (async () => {
+    try{
+      $("song").onchange = e => loadSong(e.target.value);
+      $("import").onclick = () => $("file").click();
+      $("file").onchange = e => { const f = e.target.files[0]; e.target.value = ""; if (f) importFile(f); };
+      $("del").onclick = async () => {
+        const k = $("song").value; if (!k.startsWith("file:")) return;
+        if (!confirm(`「${$("song").selectedOptions[0].textContent}」をこの端末から消しますか？（もう一度読み込めば戻せます）`)) return;
+        await DB.del(k); const nk = await refreshList(); if (nk) loadSong(nk); else showEmpty();
+      };
+      setRate(S.rate); applyView();
+      requestAnimationFrame(draw);
+      const k = await refreshList(store.get("song", ""));
+      if (k) await loadSong(k); else showEmpty();
+    }catch(err){
+      $("msg").textContent = "読み込めませんでした：" + err.message;
+    }
+  })();
+})();
+</script>
+</body>
+</html>
