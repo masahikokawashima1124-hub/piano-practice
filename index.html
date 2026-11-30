@@ -145,9 +145,23 @@
   const beatAt = t => beatOfSec(secOf(S.anchorBeat) + (t - S.anchorTime) * S.rate);
   const timeAt = b => S.anchorTime + (secOf(b) - secOf(S.anchorBeat)) / S.rate;
   const durSec = (s, d) => (secOf(s + d) - secOf(s)) / S.rate;
-  const loopStart = () => (S.loopA - 1) * S.bpb;
-  const loopEnd = () => S.loopB * S.bpb;
-  const songEnd = () => S.measures * S.bpb;
+  // 小節の始まりの拍。曲に bars（各小節の始まりの拍）があればそれを使う（長さの違う小節・弱起に対応）。無ければ bpb ごと
+  let BARS = null, HEADS = null;
+  function setBars(list){
+    if (!list || !list.length){ BARS = null; HEADS = null; return; }
+    BARS = list.concat([list[list.length - 1] + S.bpb]); HEADS = new Set(BARS);
+  }
+  const barStart = m => BARS ? BARS[Math.min(Math.max(m, 1), BARS.length) - 1] : (m - 1) * S.bpb;
+  function barOf(b){
+    if (!BARS) return Math.floor(b / S.bpb) + 1;
+    let lo = 0, hi = BARS.length - 1, k = 0;
+    while (lo <= hi){ const m = (lo + hi) >> 1; if (BARS[m] <= b + 1e-6){ k = m; lo = m + 1; } else hi = m - 1; }
+    return Math.min(k + 1, S.measures);
+  }
+  const isHead = k => HEADS ? HEADS.has(k) : k % S.bpb === 0;
+  const loopStart = () => barStart(S.loopA);
+  const loopEnd = () => barStart(S.loopB + 1);
+  const songEnd = () => barStart(S.measures + 1);
 
   function firstNoteFrom(b){
     let lo = 0, hi = S.notes.length;
@@ -182,7 +196,7 @@
     }
     while (S.metro && S.nextClick < Math.min(horizon, end)){
       const k = S.nextClick++;
-      click.triggerAttackRelease(k % S.bpb === 0 ? "C3" : "G2", 0.05, Math.max(timeAt(k), t), k % S.bpb === 0 ? 1 : 0.6);
+      click.triggerAttackRelease(isHead(k) ? "C3" : "G2", 0.05, Math.max(timeAt(k), t), isHead(k) ? 1 : 0.6);
     }
     if (!S.metro) S.nextClick = Math.ceil(horizon);
   }
@@ -268,9 +282,10 @@
     ctx.fillStyle = "#22262F"; ctx.fillRect(0,0,W,H);
     // 小節線
     ctx.strokeStyle = "rgba(255,255,255,.10)"; ctx.lineWidth = 1;
-    for (let b = Math.ceil(S.pos / S.bpb) * S.bpb; (b - S.pos) * ppb < top; b += S.bpb){
-      const y = top - (b - S.pos) * ppb; ctx.beginPath(); ctx.moveTo(0,y); ctx.lineTo(W,y); ctx.stroke();
-      ctx.fillStyle = "rgba(255,255,255,.35)"; ctx.font = "12px sans-serif"; ctx.fillText(String(b / S.bpb + 1), 6, y - 4);
+    let m0 = barOf(S.pos); if (barStart(m0) < S.pos - 1e-6) m0++;
+    for (let m = m0; m <= S.measures + 1 && (barStart(m) - S.pos) * ppb < top; m++){
+      const b = barStart(m), y = top - (b - S.pos) * ppb; ctx.beginPath(); ctx.moveTo(0,y); ctx.lineTo(W,y); ctx.stroke();
+      if (m <= S.measures){ ctx.fillStyle = "rgba(255,255,255,.35)"; ctx.font = "12px sans-serif"; ctx.fillText(String(m), 6, y - 4); }
     }
     if (S.loop){
       const ya = top - (loopEnd() - S.pos) * ppb;
@@ -302,7 +317,7 @@
       ctx.fillRect(k.x, top, k.w, kbH * 0.62);
     }
     ctx.fillStyle = "#C0392B"; ctx.fillRect(0, top - 2, W, 2);
-    const m = Math.floor(S.pos / S.bpb) + 1;
+    const m = barOf(S.pos);
     $("pos").textContent = `${Math.min(m, S.measures)} / ${S.measures} 小節`;
     const ss = $("section");
     if (ss.options.length && document.activeElement !== ss){
@@ -371,7 +386,7 @@
     }
     const id = key;
     $("del").style.display = key.startsWith("file:") ? "" : "none";
-    S.song = {...song, id}; S.notes = song.notes; S.bpm = song.bpm; S.bpb = song.beatsPerBar; S.measures = song.measures;
+    S.song = {...song, id}; S.notes = song.notes; S.bpm = song.bpm; S.bpb = song.beatsPerBar; S.measures = song.measures; setBars(song.bars);
     setTempoMap(song.tempos, song.bpm);
     const secs = Array.isArray(song.sections) ? song.sections : [];
     const ss = $("section"); ss.innerHTML = "";
@@ -412,11 +427,11 @@
   $("loopA").onchange = () => setLoop($("loopA").value, $("loopB").value);
   $("loopB").onchange = () => setLoop($("loopA").value, $("loopB").value);
   $("loop").onclick = () => { S.loop = !S.loop; $("loop").classList.toggle("on", S.loop); if (S.loop && !S.playing) seek(loopStart()); };
-  $("here").onclick = () => { const m = Math.floor(S.pos / S.bpb) + 1; setLoop(m, m + 3); S.loop = true; $("loop").classList.add("on"); const was = S.playing; seek(loopStart()); if (was) S.anchorTime = now(); };
+  $("here").onclick = () => { const m = barOf(S.pos); setLoop(m, m + 3); S.loop = true; $("loop").classList.add("on"); const was = S.playing; seek(loopStart()); if (was) S.anchorTime = now(); };
   $("section").onchange = e => {
     const m = +e.target.value, was = S.playing;
     if (S.loop){ S.loop = false; $("loop").classList.remove("on"); }
-    seek((m - 1) * S.bpb); if (was) S.anchorTime = now();
+    seek(barStart(m)); if (was) S.anchorTime = now();
     e.target.blur();
   };
   $("rh").onclick =() => { S.sound.R = !S.sound.R; $("rh").classList.toggle("on", S.sound.R); };
